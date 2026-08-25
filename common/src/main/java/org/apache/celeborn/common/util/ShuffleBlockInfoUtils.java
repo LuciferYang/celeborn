@@ -136,7 +136,14 @@ public class ShuffleBlockInfoUtils {
     int offset = 0;
     int length = 0;
     boolean blockBoundary = true;
-    for (int i = startMapIndex; i < endMapIndex; i++) {
+    int maxMapIndex = endMapIndex;
+    if (endMapIndex == Integer.MAX_VALUE) {
+      // not a range read; clamp to maxMapId+1 like getChunkOffsetsFromShuffleBlockInfos
+      // so the loop does not iterate up to Integer.MAX_VALUE. Unlike the sibling, an
+      // empty indexMap clamps to 0 instead of throwing NoSuchElementException.
+      maxMapIndex = indexMap.keySet().stream().max(Integer::compareTo).orElse(-1) + 1;
+    }
+    for (int i = startMapIndex; i < maxMapIndex; i++) {
       List<ShuffleBlockInfo> blockInfos = indexMap.get(i);
       if (blockInfos != null) {
         for (ShuffleBlockInfo blockInfo : blockInfos) {

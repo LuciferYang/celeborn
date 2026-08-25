@@ -143,4 +143,100 @@ public class ShuffleBlockInfoUtilsTest {
         "Target buffer should remain empty with an empty indexMap",
         targetByteBuf.numComponents() == 0);
   }
+
+  @Test(timeout = 4000)
+  public void testFullReadWithMaxValueEndIndexTerminatesPromptly() {
+    // Spark passes Integer.MAX_VALUE as endMapIndex for non-range reads; the sibling
+    // getChunkOffsetsFromShuffleBlockInfos clamps it to maxMapId+1, this method must too.
+    // Five 100-byte blocks and a chunk size that fires no boundary keep the expected
+    // result identical to an explicit full range: one trailing component of 500 bytes.
+    Map<Integer, List<ShuffleBlockInfo>> indexMap = new HashMap<>();
+    for (int i = 0; i < 5; i++) {
+      indexMap.put(i, Arrays.asList(new ShuffleBlockInfo(i * 100L, 100L)));
+      byte[] data = new byte[100];
+      Arrays.fill(data, (byte) i);
+      sortedByteBuf.addComponents(Unpooled.wrappedBuffer(data));
+    }
+
+    ShuffleBlockInfoUtils.sliceSortedBufferByMapRange(
+        0, Integer.MAX_VALUE, indexMap, sortedByteBuf, targetByteBuf, 1000L);
+
+    Assert.assertEquals(
+        "Full read should yield a single trailing component", 1, targetByteBuf.numComponents());
+    Assert.assertEquals(
+        "Full read should cover all five blocks", 500L, targetByteBuf.component(0).capacity());
+  }
+
+  @Test
+  public void testFullReadWithMaxValueOnNonContiguousMapIdsClampsToMaxKeyPlusOne() {
+    // mapIds {0, 7, 1000} with 100-byte blocks at sorted offsets 0/100/200; a clamp
+    // based on indexMap.size() or anything but maxKey+1 would drop blocks here
+    Map<Integer, List<ShuffleBlockInfo>> indexMap = new HashMap<>();
+    int[] sortedOffsets = {0, 100, 200};
+    int position = 0;
+    for (int mapId : new int[] {0, 7, 1000}) {
+      indexMap.put(mapId, Arrays.asList(new ShuffleBlockInfo(sortedOffsets[position], 100L)));
+      byte[] data = new byte[100];
+      Arrays.fill(data, (byte) mapId);
+      sortedByteBuf.addComponents(Unpooled.wrappedBuffer(data));
+      position++;
+    }
+
+    ShuffleBlockInfoUtils.sliceSortedBufferByMapRange(
+        0, Integer.MAX_VALUE, indexMap, sortedByteBuf, targetByteBuf, 1000L);
+
+    Assert.assertEquals(
+        "Full read should yield a single trailing component", 1, targetByteBuf.numComponents());
+    Assert.assertEquals(
+        "Full read should cover all three blocks", 300L, targetByteBuf.component(0).capacity());
+    for (int j = 0; j < 3; j++) {
+      int mapId = new int[] {0, 7, 1000}[j];
+      Assert.assertEquals(
+          "Component should contain mapId " + mapId + "'s bytes",
+          (byte) mapId,
+          targetByteBuf.component(0).getByte(j * 100));
+    }
+  }
+
+  @Test
+  public void testFullReadWithMaxValueFromNonZeroStartIndex() {
+    Map<Integer, List<ShuffleBlockInfo>> indexMap = new HashMap<>();
+    int[] sortedOffsets = {0, 100, 200};
+    int position = 0;
+    for (int mapId : new int[] {0, 7, 1000}) {
+      indexMap.put(mapId, Arrays.asList(new ShuffleBlockInfo(sortedOffsets[position], 100L)));
+      byte[] data = new byte[100];
+      Arrays.fill(data, (byte) mapId);
+      sortedByteBuf.addComponents(Unpooled.wrappedBuffer(data));
+      position++;
+    }
+
+    ShuffleBlockInfoUtils.sliceSortedBufferByMapRange(
+        7, Integer.MAX_VALUE, indexMap, sortedByteBuf, targetByteBuf, 1000L);
+
+    Assert.assertEquals(
+        "Range from mapId 7 should yield a single trailing component",
+        1,
+        targetByteBuf.numComponents());
+    Assert.assertEquals(
+        "Range from mapId 7 should cover mapIds 7 and 1000",
+        200L,
+        targetByteBuf.component(0).capacity());
+    Assert.assertEquals(
+        "Component should start at mapId 7's bytes",
+        (byte) 7,
+        targetByteBuf.component(0).getByte(0));
+  }
+
+  @Test
+  public void testFullReadWithMaxValueOnEmptyIndexMapYieldsNoComponents() {
+    Map<Integer, List<ShuffleBlockInfo>> indexMap = new HashMap<>();
+
+    // unlike getChunkOffsetsFromShuffleBlockInfos, which throws NoSuchElementException
+    // on an empty indexMap for a non-range read, this method must return empty
+    ShuffleBlockInfoUtils.sliceSortedBufferByMapRange(
+        0, Integer.MAX_VALUE, indexMap, sortedByteBuf, targetByteBuf, shuffleChunkSize);
+
+    Assert.assertEquals(0, targetByteBuf.numComponents());
+  }
 }
