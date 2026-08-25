@@ -143,4 +143,46 @@ public class ShuffleBlockInfoUtilsTest {
         "Target buffer should remain empty with an empty indexMap",
         targetByteBuf.numComponents() == 0);
   }
+
+  @Test
+  public void testSliceMatchesChunkOffsetsForChunksAfterTheFirst() {
+    // 12 mapIds, one 100-byte block each; chunk size 200 fires a boundary every three
+    // blocks (300 > 200) while two blocks accumulate to exactly 200, so the strict
+    // inequality is pinned mid-stream; chunks after the first start at a non-zero offset.
+    Map<Integer, List<ShuffleBlockInfo>> indexMap = new HashMap<>();
+    for (int i = 0; i < 12; i++) {
+      indexMap.put(i, Arrays.asList(new ShuffleBlockInfo(i * 100L, 100L)));
+      byte[] data = new byte[100];
+      Arrays.fill(data, (byte) i);
+      sortedByteBuf.addComponents(Unpooled.wrappedBuffer(data));
+    }
+
+    ShuffleBlockInfoUtils.sliceSortedBufferByMapRange(
+        0, 12, indexMap, sortedByteBuf, targetByteBuf, 200L);
+
+    List<Long> chunkOffsets =
+        ShuffleBlockInfoUtils.getChunkOffsetsFromShuffleBlockInfos(0, 12, 200L, indexMap, true);
+    Assert.assertEquals(
+        "Chunk offsets should contain a boundary every three blocks",
+        Arrays.asList(0L, 300L, 600L, 900L, 1200L),
+        chunkOffsets);
+    Assert.assertEquals(
+        "Number of sliced components should be one less than the number of chunk offsets",
+        chunkOffsets.size() - 1,
+        targetByteBuf.numComponents());
+    for (int i = 0; i < targetByteBuf.numComponents(); i++) {
+      Assert.assertEquals(
+          "Component " + i + " should match the advertised chunk size",
+          chunkOffsets.get(i + 1) - chunkOffsets.get(i),
+          targetByteBuf.component(i).capacity());
+      // each block is filled with its mapId and every chunk spans three blocks,
+      // so component i must serve the blocks of mapIds 3i..3i+2 (first byte of each)
+      for (int j = 0; j < 3; j++) {
+        Assert.assertEquals(
+            "Component " + i + " should contain block " + (3 * i + j) + "'s bytes",
+            (byte) (3 * i + j),
+            targetByteBuf.component(i).getByte(j * 100));
+      }
+    }
+  }
 }
